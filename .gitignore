@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+
+# VS Code
+.vscode/
+
+# Kratos outputs
+*.res
+*.post.*
+*.vtk
+*.bin
+*.h5
+
+# Local data
+Cube_10s_3D_i1_2/
+GZB-v10.gid/
+GZB-v10-d.gid/
+GZB-v11.gid/

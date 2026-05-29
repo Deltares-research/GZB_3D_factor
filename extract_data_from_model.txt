@@ -1,0 +1,282 @@
+import os
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+# -----------------------------
+# User input
+# -----------------------------
+
+rho_w = 1000.0       # kg/m3
+g = 9.81             # m/s2
+gamma_w = rho_w * g # N/m3
+z_ref = 0.60
+
+results_folder = r"C:\Projects\KRATOS\coltest_test3_v1.gid\gid_output"
+output_csv = os.path.join(results_folder, "coltest_res.csv")
+
+tol = 0.01  # coordinate tolerance
+
+
+# -----------------------------
+# Find mesh and res files
+# -----------------------------
+mesh_file = None
+res_file = None
+
+for fname in os.listdir(results_folder):
+    if fname.lower().endswith((".msh")):
+        mesh_file = os.path.join(results_folder, fname)
+    elif fname.lower().endswith(".res"):
+        res_file = os.path.join(results_folder, fname)
+
+if mesh_file is None:
+    raise FileNotFoundError("No .mesh or .msh file found in folder")
+
+if res_file is None:
+    raise FileNotFoundError("No .res file found in folder")
+
+print(f"Using mesh file: {os.path.basename(mesh_file)}")
+print(f"Using results file: {os.path.basename(res_file)}")
+
+
+# -----------------------------
+# Read mesh file
+# -----------------------------
+nodes = []
+
+with open(mesh_file, "r") as f:
+    read_coords = False
+    for line in f:
+        line = line.strip()
+
+        if line.startswith("Coordinates"):
+            read_coords = True
+            continue
+
+        if line.startswith("End Coordinates"):
+            break
+
+        if read_coords and line:
+            parts = line.split()
+            node_id = int(parts[0])
+            x, y, z = map(float, parts[1:4])
+            nodes.append([node_id, x, y, z])
+
+df_nodes = pd.DataFrame(nodes, columns=["node_id", "x", "y", "z"])
+
+
+# -----------------------------
+# Read WATER_PRESSURE from .res
+# -----------------------------
+pressures = []
+
+with open(res_file, "r") as f:
+    read_values = False
+    for line in f:
+        line = line.strip()
+
+        if line.startswith('Result "WATER_PRESSURE"'):
+            read_values = False
+            continue
+
+        if line.startswith("Values"):
+            read_values = True
+            continue
+
+        if line.startswith("End Values"):
+            if read_values:
+                break
+
+        if read_values and line:
+            parts = line.split()
+            node_id = int(parts[0])
+            p = float(parts[1])
+            pressures.append([node_id, p])
+
+df_p = pd.DataFrame(pressures, columns=["node_id", "water_pressure"])
+
+
+# -----------------------------
+# Merge coordinates + pressure
+# -----------------------------
+df = df_nodes.merge(df_p, on="node_id", how="inner")
+
+
+# -----------------------------
+# Extract centreline and side line
+# -----------------------------
+df_center = df[
+    (df["x"].abs() < tol) &
+    (df["y"].abs() < tol)
+].copy()
+df_center["profile"] = "center (x=0, y=0)"
+
+df_side = df[
+    (df["x"].abs() < tol) &
+    ((df["y"] - 0.05).abs() < tol)
+].copy()
+df_side["profile"] = "side (x=0, y=0.05)"
+
+df_profiles = pd.concat([df_center, df_side], ignore_index=True)
+df_profiles.sort_values(["profile", "z"], inplace=True)
+
+
+# -----------------------------
+# Save to CSV
+# -----------------------------
+
+def add_head_columns(df):
+    df = df.copy()
+
+    df["head_total_m"] = df["water_pressure"] / gamma_w
+    df["pressure_hydro_Pa"] = np.maximum(
+        gamma_w * (z_ref - df["z"]), 0.0
+    )
+    df["head_hydro_m"] = np.maximum(
+        z_ref - df["z"], 0.0
+    )
+    df["head_excess_m"] = (
+        df["head_total_m"] - df["head_hydro_m"]
+    )
+
+    return df
+
+df_profiles = add_head_columns(df_profiles)
+df_profiles.to_csv(output_csv, index=False)
+
+print(f"Saved {len(df_profiles)} nodes to:")
+print(output_csv)
+
+
+
+
+
+def plot_pressure_vs_z_from_csv(
+    csv_file,
+    output_folder,
+    fig_name="pressure_vs_z"
+):
+    """
+    Plot vertical water pressure profiles from FEM CSV output.
+    """
+
+    plt.rcParams.update({
+        "font.family": "Arial",
+        "font.size": 12,
+        "axes.labelsize": 12,
+        "xtick.labelsize": 12,
+        "ytick.labelsize": 12,
+        "legend.fontsize": 12,
+        "axes.linewidth": 1.0,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+    })
+    df = pd.read_csv(csv_file)
+    fig, ax = plt.subplots(figsize=(6, 8))
+
+    for profile, df_p in df.groupby("profile"):
+        ax.plot(
+            df_p["water_pressure"],
+            df_p["z"],
+            marker="o",
+            linestyle="-",
+            linewidth=1.5,
+            label=profile
+        )
+
+    ax.set_xlabel("Water pressure (Pa)")
+    ax.set_ylabel("Column height, z (m)")
+
+    ax.grid(True, linestyle="--", linewidth=0.5)
+    ax.legend(frameon=True)
+
+    os.makedirs(output_folder, exist_ok=True)
+    plt.tight_layout()
+    plt.savefig(
+        os.path.join(output_folder, f"{fig_name}.png"),
+        dpi=300,
+        bbox_inches="tight"
+    )
+    plt.close()
+
+
+def plot_mesh_sensitivity(csv_root_dirs, output_path=None):
+    """
+    Find all CSV result files inside given directories and plot
+    water pressure vs z coordinate for mesh sensitivity comparison.
+
+    Parameters
+    ----------
+    csv_root_dirs : list of str or Path
+        List of directories to search recursively for CSV files.
+    output_path : str or Path, optional
+        If given, saves the figure instead of only showing it.
+    """
+
+    fig, ax = plt.subplots(figsize=(6, 8))
+
+    csv_files = []
+
+    for root in csv_root_dirs:
+        root = Path(root)
+        if not root.exists():
+            raise FileNotFoundError(f"Directory not found: {root}")
+        csv_files.extend(root.rglob("*.csv"))
+
+    if not csv_files:
+        raise ValueError("No CSV files found in the provided directories.")
+
+    for csv_file in csv_files:
+        df = pd.read_csv(csv_file)
+
+        required_cols = {"z", "water_pressure"}
+        if not required_cols.issubset(df.columns):
+            raise ValueError(
+                f"CSV missing required columns {required_cols}: {csv_file}"
+            )
+
+        label = csv_file.parent.name  # last folder name
+
+        ax.plot(
+            df["water_pressure"],
+            df["z"],
+            label=label,
+            linewidth=1.5
+        )
+
+    ax.set_xlabel("Water pressure (Pa)")
+    ax.set_ylabel("z (m)")
+    ax.grid(True)
+    ax.legend(title="Mesh case")
+
+    plt.tight_layout()
+
+    if output_path is not None:
+        plt.savefig(output_path, dpi=300)
+    else:
+        plt.show()
+
+### MAIN
+
+csv_dirs = [
+    r"C:\Projects\KRATOS\coltest_test3_v1_mesh0.005.gid\gid_output",
+    r"C:\Projects\KRATOS\coltest_test3_v1.gid\gid_output",
+    r"C:\Projects\KRATOS\coltest_test3_v1_mesh0.05.gid\gid_output",
+    r"C:\Projects\KRATOS\coltest_test3_v1_mesh0.1.gid\gid_output",
+    r"C:\Projects\KRATOS\coltest_test3_v1_mesh0.2.gid\gid_output"
+]
+
+
+
+plot_pressure_vs_z_from_csv(
+    csv_file=output_csv,
+    output_folder=results_folder,
+    fig_name="FEM_pressure_profiles"
+)
+
+# plot_mesh_sensitivity(
+#     csv_root_dirs=csv_dirs,
+#     output_path=r"C:\Projects\KRATOS\sensitivity_mesh\mesh_simplehomo.png"
+# )
