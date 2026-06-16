@@ -289,9 +289,9 @@ def build_nodal_results(mesh_file: str, res_file: str, mat_file: str, mdpa_file:
 #%% User input
 # Creates a csv with nodal results from which selections can be made
 
-model_directory = r"C:\Users\holstvoo\OneDrive - Stichting Deltares\Documents\02_projecten\3D factor\02_model\00_python"
+model_directory = r"P:\11210714-gzb-sterke-lekdijk\3D_factor\03_modellen"
 
-for model_folder in ['GZB-v10-d.gid', 'GZB-v10.gid', 'GZB-v11.gid']:
+for model_folder in ['GZB_v17.gid', 'GZB_v18.gid']:
     results_folder      = os.path.join(model_directory, model_folder)
     output_csv          = os.path.join(results_folder, "nodal_results.csv")
 
